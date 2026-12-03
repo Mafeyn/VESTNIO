@@ -45,6 +45,8 @@ class IngestionWorker:
             self.reload_registry, IntervalTrigger(minutes=REGISTRY_RELOAD_MINUTES), id="registry-reload"
         )
         self.scheduler.add_job(self._prune, IntervalTrigger(hours=24), id="prune-runs")
+        self.scheduler.add_job(self.service.cluster, IntervalTrigger(minutes=2), id="stories")
+        self.scheduler.add_job(self._digests, IntervalTrigger(minutes=5), id="digests")
         self.scheduler.start()
         log.info("worker started with %d source jobs", len(self._intervals))
 
@@ -99,6 +101,11 @@ class IngestionWorker:
             log.info("%s: backing off after %d failures", source_id, row.consecutive_failures)
             return
         await self.service.poll_source(row)
+
+    async def _digests(self) -> None:
+        from .digest import send_due_digests
+
+        await send_due_digests(self.service.settings, self.service.sessionmaker)
 
     async def _prune(self) -> None:
         async with self.service.sessionmaker() as s:

@@ -12,31 +12,35 @@ TEXT = {
         "start": (
             "<b>VESTNIO</b> — новости игр, мира и технологий в одной ленте.\n\n"
             "Свежие статьи из проверенных источников, поиск, фильтры и закладки. "
-            "Каждая новость ведёт на оригинальную публикацию."
+            "Каждая новость ведёт на оригинальную публикацию.\n\n"
+            "📬 /digest — главные новости утром и вечером прямо в этот чат."
         ),
         "open": "Открыть VESTNIO",
         "open_article": "Открыть статью",
         "help": (
             "Нажмите <b>Открыть VESTNIO</b> или кнопку меню рядом с полем ввода.\n\n"
-            "/start — открыть приложение\n/help — помощь"
+            "/start — открыть приложение\n/digest — дайджест главных новостей\n/help — помощь"
         ),
         "menu": "Новости",
         "start_cmd": "Открыть приложение",
         "help_cmd": "Помощь",
+        "digest_cmd": "Дайджест главных новостей",
         "short": "Новости игр, мира и технологий в одной ленте.",
     },
     "en": {
         "start": (
             "<b>VESTNIO</b> — gaming, world and tech news in one feed.\n\n"
             "Fresh stories from verified sources, with search, filters and bookmarks. "
-            "Every story links to the original publication."
+            "Every story links to the original publication.\n\n"
+            "📬 /digest — the top stories in this chat, morning and evening."
         ),
         "open": "Open VESTNIO",
         "open_article": "Open article",
-        "help": "Tap <b>Open VESTNIO</b> or the menu button next to the message field.\n\n/start — open the app\n/help — help",
+        "help": "Tap <b>Open VESTNIO</b> or the menu button next to the message field.\n\n/start — open the app\n/digest — daily digest\n/help — help",
         "menu": "News",
         "start_cmd": "Open the app",
         "help_cmd": "Help",
+        "digest_cmd": "Daily digest of top stories",
         "short": "Gaming, world and tech news in one feed.",
     },
 }

@@ -30,6 +30,12 @@ class SourceRef(_Model):
     homepage: str | None
 
 
+class StoryRef(_Model):
+    id: int
+    size: int  # articles in the story
+    sources: list[str]  # distinct source names, first reporter first
+
+
 class ArticleOut(_Model):
     id: int
     title: str
@@ -41,6 +47,7 @@ class ArticleOut(_Model):
     language: str | None
     category: str
     source: SourceRef
+    story: StoryRef | None = None  # set when 2+ articles report the same news
 
 
 class ArticleDetailOut(ArticleOut):

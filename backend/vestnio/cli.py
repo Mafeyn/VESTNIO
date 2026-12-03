@@ -5,6 +5,8 @@
     python -m vestnio.cli ingest           # one ingestion pass into the database (all enabled sources)
     python -m vestnio.cli sources          # show source status from the database
     python -m vestnio.cli backfill-images  # og:image for recent articles that have no picture
+    python -m vestnio.cli stories --days 3 # group recent articles into stories (first run / re-run)
+    python -m vestnio.cli digest           # send the bot digests that are due now
 
 The scheduled, long-running collector is `python -m vestnio.worker`.
 """
@@ -131,6 +133,33 @@ async def cmd_backfill_images(hours: int, limit: int) -> int:
     return 0
 
 
+async def cmd_stories(days: int) -> int:
+    from datetime import timedelta
+
+    from .db import dispose_engine, get_sessionmaker
+    from .db import repository as repo
+
+    async with get_sessionmaker()() as s:
+        joined = await repo.assign_pending_stories(s, max_age=timedelta(days=days))
+    await dispose_engine()
+    print(f"{joined} articles joined existing stories")
+    return 0
+
+
+async def cmd_digest() -> int:
+    from .db import dispose_engine, get_sessionmaker
+    from .digest import send_due_digests
+
+    settings = get_settings()
+    if not settings.bot_token:
+        print("VESTNIO_BOT_TOKEN is not set: no digests sent")
+        return 0
+    sent = await send_due_digests(settings, get_sessionmaker())
+    await dispose_engine()
+    print(f"digests sent: {sent}")
+    return 0
+
+
 async def cmd_sources() -> int:
     from .db import dispose_engine, get_sessionmaker
     from .db import repository as repo
@@ -159,6 +188,9 @@ def main(argv: list[str] | None = None) -> int:
     p_bf = sub.add_parser("backfill-images", help="fetch og:image for recent articles without a picture")
     p_bf.add_argument("--hours", type=int, default=48)
     p_bf.add_argument("--limit", type=int, default=400)
+    p_st = sub.add_parser("stories", help="group recent unclustered articles into stories")
+    p_st.add_argument("--days", type=int, default=3)
+    sub.add_parser("digest", help="send the bot digests that are due now")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
@@ -170,6 +202,10 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(cmd_ingest())
     if args.cmd == "backfill-images":
         return asyncio.run(cmd_backfill_images(args.hours, args.limit))
+    if args.cmd == "stories":
+        return asyncio.run(cmd_stories(args.days))
+    if args.cmd == "digest":
+        return asyncio.run(cmd_digest())
     return asyncio.run(cmd_sources())
 
 

@@ -1,14 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, type TouchEvent } from "react";
 import { BookmarkButton } from "../components/ArticleCard";
 import { ArticleImage } from "../components/ArticleImage";
 import { CategoryTag } from "../components/Category";
-import { ChevronLeft, ExternalIcon } from "../components/Icons";
+import { ChevronLeft, ChevronRight, ExternalIcon } from "../components/Icons";
 import { ErrorView, PrimaryButton, StateView } from "../components/States";
-import { ApiError, api } from "../lib/api";
-import { fullDate, relativeTime, t } from "../lib/i18n";
-import { back } from "../lib/router";
-import { useBookmarks } from "../lib/store";
+import { ApiError, api, type Article } from "../lib/api";
+import { fullDate, relativeTime, sourcesLabel, t } from "../lib/i18n";
+import { back, navigate } from "../lib/router";
+import { feedNeighbours, markRead, useBookmarks } from "../lib/store";
 import { haptic, isTelegram, isTelegramUrl, openExternal, setBackButton } from "../lib/telegram";
 
 export function ArticleScreen({ id }: { id: number }) {
@@ -21,6 +21,43 @@ export function ArticleScreen({ id }: { id: number }) {
   });
 
   useEffect(() => setBackButton(back), []); // native Telegram BackButton
+  useEffect(() => markRead(id), [id]);
+
+  // swipe left/right → next/previous story of the feed
+  const qc = useQueryClient();
+  const { prev, next } = feedNeighbours(id);
+  const go = (target: number | null) => {
+    if (target == null) return;
+    haptic.select();
+    const cached = qc
+      .getQueriesData<{ pages: { data: Article[] }[] }>({ queryKey: ["articles"] })
+      .flatMap(([, d]) => d?.pages.flatMap((pg) => pg.data) ?? [])
+      .find((a) => a.id === target);
+    if (cached) qc.setQueryData(["article", target], (old: Article | undefined) => old ?? cached);
+    navigate(`/article/${target}`, { replace: true });
+  };
+  const touch = useRef<{ x: number; y: number } | null>(null);
+  const onTouchStart = (e: TouchEvent) => {
+    const p = e.touches[0];
+    touch.current = { x: p.clientX, y: p.clientY };
+  };
+  const onTouchEnd = (e: TouchEvent) => {
+    const start = touch.current;
+    touch.current = null;
+    if (!start) return;
+    const p = e.changedTouches[0];
+    const dx = p.clientX - start.x;
+    const dy = p.clientY - start.y;
+    if (Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 2) go(dx < 0 ? next : prev);
+  };
+
+  const story = useQuery({
+    queryKey: ["story", q.data?.story?.id],
+    queryFn: ({ signal }) => api.story(q.data!.story!.id, signal).then((r) => r.data),
+    enabled: Boolean(q.data?.story?.id),
+    staleTime: 120_000,
+  });
+  const others = (story.data ?? []).filter((o) => o.id !== id);
 
   const a = q.data;
   if (!a) {
@@ -47,7 +84,11 @@ export function ArticleScreen({ id }: { id: number }) {
   }
 
   return (
-    <article className="screen-enter mx-auto w-full max-w-[720px] pt-safe pb-10">
+    <article
+      className="screen-enter mx-auto w-full max-w-[720px] pt-safe pb-10"
+      onTouchStart={onTouchStart}
+      onTouchEnd={onTouchEnd}
+    >
       {!isTelegram && (
         <button type="button" onClick={back} className="mt-4 -ml-2 inline-flex h-10 items-center gap-1 rounded-full pr-3 pl-1 text-[14px] text-muted hover:text-text">
           <ChevronLeft size={20} /> {t("feed")}
@@ -102,6 +143,61 @@ export function ArticleScreen({ id }: { id: number }) {
         <ExternalIcon size={18} />
       </button>
       <p className="mt-3 text-center text-[12.5px] text-faint">{host}</p>
+
+      {others.length > 0 && (
+        <section className="mt-9">
+          <h2 className="mb-2 flex items-baseline justify-between px-1">
+            <span className="text-[13px] font-semibold tracking-[0.1em] text-faint uppercase">{t("alsoReporting")}</span>
+            <span className="text-[12.5px] text-faint">{sourcesLabel(new Set(story.data!.map((o) => o.source.name)).size)}</span>
+          </h2>
+          <ul className="card overflow-hidden rounded-[18px]">
+            {others.map((o) => (
+              <li key={o.id} className="border-b border-line last:border-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptic.tap();
+                    qc.setQueryData(["article", o.id], (old: Article | undefined) => old ?? o);
+                    navigate(`/article/${o.id}`);
+                  }}
+                  className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 text-[12.5px] text-muted">
+                      <span className="truncate font-semibold text-text/85">{o.source.name}</span>
+                      <span className="text-faint">·</span>
+                      <span className="shrink-0">{relativeTime(o.published_at)}</span>
+                    </div>
+                    <p className="mt-0.5 line-clamp-2 text-[14.5px] leading-[1.35]">{o.title}</p>
+                  </div>
+                  <ChevronRight size={18} className="mt-3 shrink-0 text-faint" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {(prev != null || next != null) && (
+        <nav className="mt-8 grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            disabled={prev == null}
+            onClick={() => go(prev)}
+            className="press flex h-12 items-center justify-center gap-1 rounded-[14px] border border-line text-[14px] text-muted disabled:opacity-35"
+          >
+            <ChevronLeft size={18} /> {t("prevArticle")}
+          </button>
+          <button
+            type="button"
+            disabled={next == null}
+            onClick={() => go(next)}
+            className="press flex h-12 items-center justify-center gap-1 rounded-[14px] border border-line text-[14px] text-muted disabled:opacity-35"
+          >
+            {t("nextArticle")} <ChevronRight size={18} />
+          </button>
+        </nav>
+      )}
     </article>
   );
 }

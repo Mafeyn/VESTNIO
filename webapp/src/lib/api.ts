@@ -20,6 +20,15 @@ export interface Article {
   language: string | null;
   category: CategoryId;
   source: SourceRef;
+  /** set when 2+ sources reported the same news */
+  story?: StoryRef | null;
+}
+
+/** The same news reported by several sources. */
+export interface StoryRef {
+  id: number;
+  size: number;
+  sources: string[];
 }
 
 export interface Category {
@@ -102,7 +111,13 @@ async function request<T>(path: string, signal?: AbortSignal): Promise<Envelope<
   return res.json();
 }
 
-export interface FeedParams {
+/** The reader's own feed settings (kept on the device). */
+export interface FeedPrefs {
+  hiddenSources?: string[];
+  muted?: string[];
+}
+
+export interface FeedParams extends FeedPrefs {
   category?: CategoryId | null;
   sources?: string[];
   q?: string;
@@ -115,6 +130,7 @@ export function feedQueryString(p: FeedParams): string {
   const qs = new URLSearchParams();
   if (p.category) qs.set("category", p.category);
   if (p.sources?.length) qs.set("source", p.sources.join(","));
+  appendPrefs(qs, p);
   if (p.q?.trim()) qs.set("q", p.q.trim());
   if (p.sort && p.sort !== "newest") qs.set("sort", p.sort);
   if (p.cursor) qs.set("cursor", p.cursor);
@@ -122,10 +138,25 @@ export function feedQueryString(p: FeedParams): string {
   return qs.toString();
 }
 
+function appendPrefs(qs: URLSearchParams, p: FeedPrefs) {
+  if (p.hiddenSources?.length) qs.set("exclude_source", p.hiddenSources.join(","));
+  for (const m of p.muted ?? []) qs.append("mute", m);
+}
+
+export function topQueryString(p: FeedPrefs & { category?: CategoryId | null }): string {
+  const qs = new URLSearchParams({ hours: "12", limit: "8" });
+  if (p.category) qs.set("category", p.category);
+  appendPrefs(qs, p);
+  return qs.toString();
+}
+
 export const api = {
   articles: (p: FeedParams, signal?: AbortSignal) =>
     request<Article[]>(`/api/v1/articles?${feedQueryString(p)}`, signal),
   article: (id: number, signal?: AbortSignal) => request<Article>(`/api/v1/articles/${id}`, signal),
+  top: (p: FeedPrefs & { category?: CategoryId | null }, signal?: AbortSignal) =>
+    request<Article[]>(`/api/v1/top?${topQueryString(p)}`, signal),
+  story: (id: number, signal?: AbortSignal) => request<Article[]>(`/api/v1/stories/${id}`, signal),
   categories: (signal?: AbortSignal) => request<Category[]>("/api/v1/categories", signal),
   sources: (signal?: AbortSignal) => request<Source[]>("/api/v1/sources", signal),
 };

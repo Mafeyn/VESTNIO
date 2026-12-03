@@ -74,7 +74,7 @@ async def sessionmaker(migrated_db):
     init_engine(migrated_db, null_pool=True)
     sm = get_sessionmaker()
     async with sm() as s:
-        await s.execute(text("TRUNCATE articles, ingestion_runs, sources RESTART IDENTITY CASCADE"))
+        await s.execute(text("TRUNCATE articles, ingestion_runs, sources, subscribers RESTART IDENTITY CASCADE"))
         await s.commit()
     yield sm
     await dispose_engine()

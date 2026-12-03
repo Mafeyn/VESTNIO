@@ -1,14 +1,14 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActiveSourcePills, CategoryChips, FilterButton, FilterSheet, SearchBar } from "../components/FeedControls";
-import { CompactCard, FeaturedCard } from "../components/ArticleCard";
+import { CompactCard, FeaturedCard, TopCard } from "../components/ArticleCard";
 import { RefreshIcon, SearchIcon } from "../components/Icons";
 import { Brand } from "../components/Navigation";
 import { CompactSkeleton, ErrorView, FeaturedSkeleton, PrimaryButton, StateView } from "../components/States";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
-import { restoreScroll } from "../lib/router";
-import { filters, useFilters } from "../lib/store";
+import { navigate, restoreScroll } from "../lib/router";
+import { filters, previousVisit, setFeedOrder, useFilters, usePrefs } from "../lib/store";
 import { haptic } from "../lib/telegram";
 import { useOnline } from "../lib/useOnline";
 
@@ -16,14 +16,18 @@ const PAGE = 20;
 
 export function FeedScreen() {
   const f = useFilters();
+  const p = usePrefs();
   const online = useOnline();
   const [sheet, setSheet] = useState(false);
   const sources = useQuery({ queryKey: ["sources"], queryFn: ({ signal }) => api.sources(signal), staleTime: 120_000 });
 
   const feed = useInfiniteQuery({
-    queryKey: ["articles", f.category, f.sources, f.q.trim(), f.sort],
+    queryKey: ["articles", f.category, f.sources, f.q.trim(), f.sort, p.hiddenSources, p.muted],
     queryFn: ({ pageParam, signal }) =>
-      api.articles({ category: f.category, sources: f.sources, q: f.q, sort: f.sort, cursor: pageParam, limit: PAGE }, signal),
+      api.articles(
+        { category: f.category, sources: f.sources, q: f.q, sort: f.sort, cursor: pageParam, limit: PAGE, ...p },
+        signal,
+      ),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.meta?.next_cursor ?? undefined,
     staleTime: 60_000,
@@ -31,14 +35,35 @@ export function FeedScreen() {
     maxPages: 15,
   });
 
-  const all = feed.data?.pages.flatMap((p) => p.data) ?? [];
+  const all = feed.data?.pages.flatMap((pg) => pg.data) ?? [];
   const searching = Boolean(f.q.trim());
+  const plainFeed = !searching && f.sources.length === 0 && f.sort === "newest";
+  const top = useQuery({
+    queryKey: ["top", f.category, p.hiddenSources, p.muted],
+    queryFn: ({ signal }) => api.top({ category: f.category, ...p }, signal),
+    enabled: plainFeed,
+    staleTime: 120_000,
+    refetchInterval: 5 * 60_000,
+  });
+  const topItems = plainFeed ? (top.data?.data ?? []) : [];
+  const showTop = topItems.length >= 2;
   // Featured slot: the newest story among the first few that has a real image.
   // (prefer properly dated items; never feature a story without a picture)
-  let featuredIdx = !searching && f.sort === "newest" ? all.findIndex((a) => a.image_url && !a.published_estimated) : -1;
-  if (featuredIdx < 0 && !searching && f.sort === "newest") featuredIdx = all.findIndex((a) => a.image_url);
+  // (the "Top now" carousel takes this place when there is one)
+  const featureOn = !searching && f.sort === "newest" && !showTop;
+  let featuredIdx = featureOn ? all.findIndex((a) => a.image_url && !a.published_estimated) : -1;
+  if (featuredIdx < 0 && featureOn) featuredIdx = all.findIndex((a) => a.image_url);
   const showFeatured = featuredIdx >= 0;
   const items = showFeatured ? [all[featuredIdx], ...all.filter((_, i) => i !== featuredIdx)] : all;
+
+  const rest = showFeatured ? items.slice(1) : items;
+  // "new since last visit": count and a divider before the first already-seen story
+  const since = plainFeed && previousVisit ? previousVisit : null;
+  const firstOld = since ? rest.findIndex((a) => new Date(a.published_at).getTime() <= since) : -1;
+  const newCount = since ? all.filter((a) => new Date(a.published_at).getTime() > since).length : 0;
+
+  // swipe order on the article screen: the "Top now" cards first, then the feed
+  useEffect(() => setFeedOrder([...new Set([...topItems, ...items].map((a) => a.id))]), [topItems, items]);
 
   // scroll restoration: once cached content is on screen
   const restored = useRef(false);
@@ -99,6 +124,15 @@ export function FeedScreen() {
         <div className="flex flex-col gap-2.5 pb-3">
           <CategoryChips />
           <ActiveSourcePills sources={sources.data?.data ?? []} />
+          {p.hiddenSources.length + p.muted.length > 0 && (
+            <button
+              type="button"
+              onClick={() => navigate("/sources", { replace: true })}
+              className="self-start rounded-full border border-line px-3 py-1 text-[12.5px] text-muted"
+            >
+              {t("myFeedActive", { n: p.hiddenSources.length + p.muted.length })} · <span className="text-accent-ink">{t("edit")}</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -130,6 +164,22 @@ export function FeedScreen() {
           )
         ) : (
           <>
+            {showTop && (
+              <section className="mb-4 lg:mb-6" aria-label={t("topNow")}>
+                <div className="mb-2.5 flex items-baseline gap-2 px-1">
+                  <h2 className="font-display shrink-0 text-[19px] font-bold tracking-[-0.015em] whitespace-nowrap">{t("topNow")}</h2>
+                  <span className="min-w-0 truncate text-[12.5px] text-faint">{t("topNowHint")}</span>
+                </div>
+                <div className="no-scrollbar -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 lg:mx-0 lg:scroll-px-0 lg:px-0">
+                  {topItems.map((a, i) => (
+                    <TopCard key={a.id} article={a} rank={i + 1} />
+                  ))}
+                </div>
+              </section>
+            )}
+            {newCount > 0 && (
+              <div className="mb-1 px-1 text-[13px] font-semibold text-accent-ink">{t("newSinceVisit", { n: newCount >= all.length && feed.hasNextPage ? `${newCount}+` : newCount })}</div>
+            )}
             {showFeatured && (
               <div className="mb-3 lg:mb-5">
                 <FeaturedCard article={items[0]} />
@@ -137,8 +187,17 @@ export function FeedScreen() {
             )}
             {showFeatured && <h2 className="mt-5 mb-1 px-1 text-[13px] font-semibold tracking-[0.1em] text-faint uppercase lg:hidden">{t("newStories")}</h2>}
             <div className="flex flex-col lg:grid lg:grid-cols-2 lg:gap-3 2xl:grid-cols-3">
-              {(showFeatured ? items.slice(1) : items).map((a) => (
-                <CompactCard key={a.id} article={a} />
+              {rest.map((a, i) => (
+                <Fragment key={a.id}>
+                  {i === firstOld && i > 0 && (
+                    <div className="my-2 flex items-center gap-3 px-1 text-[12px] font-semibold tracking-[0.06em] text-faint uppercase lg:col-span-full">
+                      <span className="h-px flex-1 bg-line" />
+                      {t("leftOffHere")}
+                      <span className="h-px flex-1 bg-line" />
+                    </div>
+                  )}
+                  <CompactCard article={a} />
+                </Fragment>
               ))}
             </div>
             <div ref={sentinel} className="h-px" />

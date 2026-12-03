@@ -2,6 +2,8 @@
 
     GET  /api/v1/articles          feed: search, filters, sorting, cursor pagination
     GET  /api/v1/articles/{id}     single article
+    GET  /api/v1/top               "top now": stories reported by the most sources
+    GET  /api/v1/stories/{id}      every article of one story
     GET  /api/v1/categories        categories with counts
     GET  /api/v1/sources           source registry with operational status
     GET  /api/v1/health            liveness + ingestion freshness
@@ -35,8 +37,9 @@ from ..db import repository as repo
 from ..domain import Category
 from ..bot_admin import BotAdmin
 from ..bot_replies import build_reply
+from ..digest import DigestBot
 from ..fetcher import Fetcher
-from ..refresh import refresh_if_stale
+from ..refresh import background_jobs
 from ..telegram_auth import InitData, InitDataError, validate_init_data
 from .schemas import (
     ArticleDetailOut,
@@ -48,6 +51,7 @@ from .schemas import (
     ListMeta,
     SourceOut,
     SourceRef,
+    StoryRef,
 )
 
 log = logging.getLogger("vestnio.api")
@@ -95,7 +99,8 @@ def _install_error_handlers(app: FastAPI) -> None:
 
 
 # ------------------------------------------------------------------ mapping
-def _article_out(a, s, detail: bool = False) -> ArticleOut:
+def _article_out(a, s, detail: bool = False, stories: dict | None = None) -> ArticleOut:
+    info = (stories or {}).get(a.story_id) if a.story_id else None
     data = dict(
         id=a.id,
         title=a.title,
@@ -107,10 +112,24 @@ def _article_out(a, s, detail: bool = False) -> ArticleOut:
         language=a.language,
         category=a.category,
         source=SourceRef(id=s.id, name=s.name, homepage=s.homepage),
+        story=StoryRef(id=info.id, size=info.size, sources=info.sources) if info else None,
     )
     if detail:
         return ArticleDetailOut(**data, canonical_url=a.canonical_url, fetched_at=a.fetched_at)
     return ArticleOut(**data)
+
+
+def _split(values: list[str] | None) -> list[str] | None:
+    return [p.strip() for v in (values or []) for p in v.split(",") if p.strip()] or None
+
+
+def _prefs(exclude_source: list[str] | None, mute: list[str] | None) -> tuple[list[str] | None, list[str] | None]:
+    """The reader's own feed settings: hidden sources and muted words (bounded)."""
+    excluded = _split(exclude_source)
+    muted = [m.strip()[:60] for m in (mute or []) if m.strip()] or None
+    if (excluded and len(excluded) > 100) or (muted and len(muted) > 30):
+        raise ApiError(422, "validation_error", "Too many feed preferences", [{"field": "mute", "message": "max 30 words, 100 sources"}])
+    return excluded, muted
 
 
 # --------------------------------------------------------------------- auth
@@ -173,6 +192,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         background: BackgroundTasks,
         category: Category | None = None,
         source: Annotated[list[str] | None, Query(description="source id; repeat or comma-separate")] = None,
+        exclude_source: Annotated[list[str] | None, Query(description="hide these source ids")] = None,
+        mute: Annotated[list[str] | None, Query(description="hide articles with these words/phrases")] = None,
+        collapse: Annotated[bool, Query(description="one card per story")] = True,
         q: Annotated[str | None, Query(max_length=200, description="full-text search in headlines and summaries")] = None,
         sort: Literal["newest", "oldest", "relevance"] = "newest",
         since: datetime | None = None,
@@ -181,15 +203,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cursor: Annotated[str | None, Query(max_length=500)] = None,
         limit: Annotated[int, Query(ge=1, le=50)] = 20,
     ):
-        source_ids = [p.strip() for v in (source or []) for p in v.split(",") if p.strip()] or None
+        source_ids = _split(source)
         if source_ids and len(source_ids) > 50:
             raise ApiError(422, "validation_error", "Too many sources", [{"field": "source", "message": "max 50"}])
+        excluded, muted = _prefs(exclude_source, mute)
         for name, value in (("since", since), ("until", until)):
             if value is not None and value.tzinfo is None:
                 raise ApiError(422, "validation_error", f"'{name}' must include a timezone", [{"field": name, "message": "use ISO 8601 with Z or offset"}])
         query = repo.ArticleQuery(
             category=category.value if category else None,
             source_ids=source_ids,
+            exclude_source_ids=excluded,
+            mute=muted,
+            collapse=collapse,
             q=q.strip() if q else None,
             since=since,
             until=until,
@@ -205,10 +231,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["Cache-Control"] = FEED_CACHE
         if settings.self_refresh and cursor is None:
             # safety net for missed cron runs: collect in the background if news is stale
-            background.add_task(refresh_if_stale, settings)
+            background.add_task(background_jobs, settings)
         effective_sort = sort if (sort != "relevance" or repo.build_tsquery(query.q)) else "newest"
+        stories = await repo.story_info(session, [a.story_id for a, _ in rows if a.story_id])
         return Envelope(
-            data=[_article_out(a, s) for a, s in rows],
+            data=[_article_out(a, s, stories=stories) for a, s in rows],
             meta=ListMeta(count=len(rows), limit=limit, next_cursor=next_cursor, sort=effective_sort),
         )
 
@@ -219,8 +246,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = await repo.get_article(session, article_id)
         if row is None:
             raise ApiError(404, "not_found", f"Article {article_id} not found")
-        response.headers["Cache-Control"] = "public, max-age=300"
-        return Envelope(data=_article_out(*row, detail=True))
+        stories = await repo.story_info(session, [row[0].story_id] if row[0].story_id else [])
+        response.headers["Cache-Control"] = "public, max-age=120"
+        return Envelope(data=_article_out(*row, detail=True, stories=stories))
+
+    @app.get("/api/v1/top", response_model=Envelope[list[ArticleOut]])
+    async def top(
+        response: Response,
+        session: SessionDep,
+        category: Category | None = None,
+        hours: Annotated[int, Query(ge=1, le=72)] = 12,
+        limit: Annotated[int, Query(ge=1, le=20)] = 6,
+        exclude_source: Annotated[list[str] | None, Query()] = None,
+        mute: Annotated[list[str] | None, Query()] = None,
+    ):
+        """Top now: stories reported by the most different sources in the last `hours`."""
+        excluded, muted = _prefs(exclude_source, mute)
+        rows = await repo.top_stories(
+            session, hours=hours, categories=[category.value] if category else None,
+            exclude_source_ids=excluded, mute=muted, limit=limit,
+        )
+        stories = await repo.story_info(session, [a.story_id for a, _ in rows if a.story_id])
+        response.headers["Cache-Control"] = META_CACHE
+        return Envelope(data=[_article_out(a, s, stories=stories) for a, s in rows], meta=ListMeta(count=len(rows)))
+
+    @app.get("/api/v1/stories/{story_id}", response_model=Envelope[list[ArticleOut]])
+    async def story(response: Response, session: SessionDep, story_id: Annotated[int, PathParam(ge=1, le=2**62)]):
+        """Every article of one story (first reporter first)."""
+        rows = await repo.story_articles(session, story_id)
+        if not rows:
+            raise ApiError(404, "not_found", f"Story {story_id} not found")
+        stories = await repo.story_info(session, [story_id])
+        response.headers["Cache-Control"] = META_CACHE
+        return Envelope(data=[_article_out(a, s, stories=stories) for a, s in rows], meta=ListMeta(count=len(rows)))
 
     @app.get("/api/v1/categories", response_model=Envelope[list[CategoryOut]])
     async def list_categories(response: Response, session: SessionDep):
@@ -317,6 +375,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             update = await request.json()
             async with Fetcher(settings) as fetcher:
                 calls = await BotAdmin(settings, get_sessionmaker(), fetcher).handle(update)
+            if calls is None:
+                try:
+                    calls = await DigestBot(settings, get_sessionmaker()).handle(update)
+                except Exception:  # a database hiccup must not cost the user the welcome reply
+                    log.exception("digest handler failed")
+                    calls = None
             if calls is None:
                 reply = build_reply(update, settings.webapp_url or "")
                 calls = [("sendMessage", reply)] if reply else []

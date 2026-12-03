@@ -1,5 +1,6 @@
 # Scheduled news collection for serverless hosting (free for public repositories).
-# Needs the repository secret DATABASE_URL (Neon connection string).
+# Needs the repository secret DATABASE_URL (Neon connection string);
+# BOT_TOKEN (optional) lets the run deliver the bot digests.
 name: Collect news
 
 on:
@@ -22,6 +23,8 @@ jobs:
       VESTNIO_DATABASE_URL: ${{ secrets.DATABASE_URL }}
       VESTNIO_GUARDIAN_API_KEY: ${{ secrets.GUARDIAN_API_KEY }}
       VESTNIO_LOG_LEVEL: WARNING
+      VESTNIO_BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+      VESTNIO_WEBAPP_URL: ${{ vars.WEBAPP_URL || 'https://vestnio.vercel.app/' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,3 +37,6 @@ jobs:
         run: alembic upgrade head
       - name: Poll all sources
         run: python -m vestnio.cli ingest
+      - name: Send due bot digests
+        if: success() || failure()
+        run: python -m vestnio.cli digest

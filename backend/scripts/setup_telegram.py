@@ -63,7 +63,7 @@ def main() -> None:
         call(
             token,
             "setMyCommands",
-            commands=[{"command": "start", "description": t["start_cmd"]}, {"command": "help", "description": t["help_cmd"]}],
+            commands=[{"command": "start", "description": t["start_cmd"]}, {"command": "digest", "description": t["digest_cmd"]}, {"command": "help", "description": t["help_cmd"]}],
             **extra,
         )
         call(token, "setMyShortDescription", short_description=t["short"], **extra)

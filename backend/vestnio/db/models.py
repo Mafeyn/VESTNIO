@@ -72,6 +72,8 @@ class Article(Base):
         Index("ix_articles_source_published", "source_id", text("published_at DESC")),
         Index("ix_articles_title_fp", "title_fp", "published_at"),
         Index("ix_articles_search", "search_vector", postgresql_using="gin"),
+        Index("ix_articles_story", "story_id"),
+        Index("ix_articles_unclustered", "fetched_at", postgresql_where=text("story_id IS NULL")),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -89,6 +91,9 @@ class Article(Base):
     language: Mapped[str | None] = mapped_column(String(16))
     title_fp: Mapped[str | None] = mapped_column(String(40))
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # stories (vestnio.stories): id of the story's first article; NULL = not clustered yet
+    story_id: Mapped[int | None] = mapped_column(BigInteger)
+    title_terms: Mapped[str | None] = mapped_column(Text)
     # 'simple' config: no stemming/stop-words, so it works for any article language
     search_vector: Mapped[str] = mapped_column(
         TSVECTOR,
@@ -116,3 +121,24 @@ class IngestionRun(Base):
     items_found: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     items_inserted: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class Subscriber(Base):
+    """A bot user: digest settings. Created on /start or /digest."""
+
+    __tablename__ = "subscribers"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    language: Mapped[str] = mapped_column(String(8), default="ru", server_default="ru")
+    digest_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    digest_hours: Mapped[list] = mapped_column(JSONB, default=lambda: [9, 19], server_default=text("'[9, 19]'::jsonb"))
+    digest_categories: Mapped[list] = mapped_column(
+        JSONB,
+        default=lambda: ["world", "technology", "gaming"],
+        server_default=text("'[\"world\", \"technology\", \"gaming\"]'::jsonb"),
+    )
+    tz_offset_minutes: Mapped[int] = mapped_column(Integer, default=180, server_default="180")  # Moscow
+    last_digest_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

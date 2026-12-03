@@ -54,6 +54,24 @@ const en = {
   showInFeed: "Show in feed",
   justNow: "just now",
   newStories: "New stories",
+  topNow: "Top now",
+  topNowHint: "most sources are writing about",
+  alsoReporting: "Also reported by",
+  newSinceVisit: "New since your last visit: {n}",
+  leftOffHere: "You left off here",
+  myFeed: "My feed",
+  myFeedHint: "Switch off sources and hide topics you don't want to see. Settings stay on this device.",
+  myFeedActive: "My feed: {n} hidden",
+  edit: "Edit",
+  mutedTitle: "Hidden words",
+  mutedHint: "Articles with these words are hidden. Word beginnings match too.",
+  mutedPlaceholder: "Word or phrase",
+  add: "Add",
+  hideSource: "Hide source",
+  showSource: "Show source",
+  hidden: "Hidden",
+  prevArticle: "Previous",
+  nextArticle: "Next",
 };
 
 type Dict = typeof en;
@@ -111,6 +129,24 @@ const ru: Dict = {
   showInFeed: "Показать в ленте",
   justNow: "только что",
   newStories: "Свежие новости",
+  topNow: "Главное сейчас",
+  topNowHint: "о чём пишет больше всего источников",
+  alsoReporting: "Также пишут",
+  newSinceVisit: "Новых с прошлого визита: {n}",
+  leftOffHere: "Вы остановились здесь",
+  myFeed: "Моя лента",
+  myFeedHint: "Выключайте источники и скрывайте темы, которые не хотите видеть. Настройки хранятся на этом устройстве.",
+  myFeedActive: "Моя лента: скрыто {n}",
+  edit: "Изменить",
+  mutedTitle: "Скрытые слова",
+  mutedHint: "Новости с этими словами не показываются. Работает и по началу слова: «политик» скроет «политика» и «политики».",
+  mutedPlaceholder: "Слово или фраза",
+  add: "Добавить",
+  hideSource: "Скрыть источник",
+  showSource: "Показать источник",
+  hidden: "Скрыт",
+  prevArticle: "Предыдущая",
+  nextArticle: "Следующая",
 };
 
 export const locale = uiLanguage().toLowerCase().startsWith("ru") ? "ru" : "en";
@@ -139,6 +175,24 @@ export function relativeTime(iso: string | null, now = Date.now()): string {
   if (a < 86400) return rtf.format(Math.round(diff / 3600), "hour");
   if (a < 7 * 86400) return rtf.format(Math.round(diff / 86400), "day");
   return abs.format(new Date(iso));
+}
+
+const plural = new Intl.PluralRules(locale);
+const SOURCE_FORMS: Record<string, Partial<Record<Intl.LDMLPluralRule, string>>> = {
+  ru: { one: "источник", few: "источника", many: "источников", other: "источника" },
+  en: { one: "source", other: "sources" },
+};
+
+/** "3 источника", "5 источников", "2 sources" */
+export function sourcesLabel(n: number): string {
+  const forms = SOURCE_FORMS[locale];
+  return `${n} ${forms[plural.select(n)] ?? forms.other}`;
+}
+
+/** "ТАСС, РБК +3" */
+export function storySources(names: string[], shown = 2): string {
+  const more = names.length - shown;
+  return names.slice(0, shown).join(", ") + (more > 0 ? ` +${more}` : "");
 }
 
 export function fullDate(iso: string): string {

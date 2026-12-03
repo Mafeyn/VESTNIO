@@ -10,13 +10,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from sqlalchemy import Select, and_, delete, func, select, text, tuple_, update
+from sqlalchemy import Boolean, Select, and_, delete, func, not_, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..dedup import FINGERPRINT_WINDOW
 from ..domain import NormalizedArticle, SourceConfig
-from .models import Article, IngestionRun, Source
+from .. import stories
+from .models import Article, IngestionRun, Source, Subscriber
 
 RUN_RETENTION = timedelta(days=7)
 Sort = Literal["newest", "oldest", "relevance"]
@@ -319,10 +320,20 @@ def build_tsquery(q: str | None) -> str | None:
     return " & ".join(f"{t}:*" for t in terms) or None
 
 
+def build_mute_tsquery(words: Sequence[str] | None) -> str | None:
+    """Muted words/phrases -> '(polit:*) | (chemp:* & mira:*)'. Prefix match, so
+    «политик» also hides «политика», «политики»."""
+    parts = [f"({tq})" for w in (words or [])[:30] if (tq := build_tsquery(w))]
+    return " | ".join(parts) or None
+
+
 @dataclass(slots=True)
 class ArticleQuery:
     category: str | None = None
     source_ids: Sequence[str] | None = None
+    exclude_source_ids: Sequence[str] | None = None
+    mute: Sequence[str] | None = None
+    collapse: bool = True  # one card per story (ignored with search or a source filter)
     q: str | None = None
     since: datetime | None = None
     until: datetime | None = None
@@ -341,6 +352,13 @@ async def query_articles(
         conds.append(Article.category == q.category)
     if q.source_ids:
         conds.append(Article.source_id.in_(list(q.source_ids)))
+    if q.exclude_source_ids:
+        conds.append(Article.source_id.not_in(list(q.exclude_source_ids)))
+    mute = build_mute_tsquery(q.mute)
+    if mute:
+        conds.append(_not_matching(mute))
+    if q.collapse and not q.source_ids and not build_tsquery(q.q):
+        conds.append(_is_story_head())
     if q.since:
         conds.append(Article.published_at >= q.since)
     if q.until:
@@ -385,6 +403,192 @@ async def query_articles(
         else:
             next_cursor = encode_cursor({"s": sort, "t": last.published_at.isoformat(), "i": last.id})
     return rows, next_cursor
+
+
+def _not_matching(tsquery: str):
+    match = Article.search_vector.op("@@", return_type=Boolean)(func.to_tsquery(text("'simple'::regconfig"), tsquery))
+    return not_(match)
+
+
+def _is_story_head():
+    return or_(Article.story_id.is_(None), Article.story_id == Article.id)
+
+
+# ======================================================================= stories
+@dataclass(slots=True)
+class StoryInfo:
+    id: int
+    size: int  # articles from enabled sources
+    sources: list[str]  # distinct source names, first reporter first
+
+
+async def assign_pending_stories(session: AsyncSession, *, max_age: timedelta = timedelta(days=2)) -> int:
+    """Cluster recently fetched articles that have no story yet (one serial pass).
+    Returns the number of articles that joined an existing story."""
+    now = datetime.now(timezone.utc)
+    pending = (
+        await session.execute(
+            select(Article.id, Article.title, Article.published_at)
+            .where(Article.story_id.is_(None), Article.fetched_at >= now - max_age)
+            .order_by(Article.published_at, Article.id)
+        )
+    ).all()
+    if not pending:
+        return 0
+    since = min(p.published_at for p in pending) - stories.STORY_WINDOW
+    known = (
+        await session.execute(
+            select(Article.story_id, Article.title_terms, Article.published_at).where(
+                Article.story_id.is_not(None), Article.title_terms.is_not(None), Article.published_at >= since
+            )
+        )
+    ).all()
+    pool: list[tuple[int, set[str], datetime]] = [(r.story_id, set(r.title_terms.split()), r.published_at) for r in known]
+    updates, joined = [], 0
+    for p in pending:
+        terms = stories.title_terms(p.title)
+        tset = set(terms.split())
+        near = [(sid, ts) for sid, ts, at in pool if abs(at - p.published_at) <= stories.STORY_WINDOW]
+        story_id = stories.best_match(tset, near)
+        if story_id is None:
+            story_id = p.id
+        else:
+            joined += 1
+        updates.append({"id": p.id, "story_id": story_id, "title_terms": terms})
+        pool.append((story_id, tset, p.published_at))
+    await session.execute(update(Article), updates)
+    await session.commit()
+    return joined
+
+
+async def story_info(session: AsyncSession, story_ids: Sequence[int]) -> dict[int, StoryInfo]:
+    """Size and reporting sources of stories with 2+ articles (enabled sources only)."""
+    ids = list({i for i in story_ids if i})
+    if not ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(Article.story_id, Source.name, Article.published_at)
+            .join(Source, Source.id == Article.source_id)
+            .where(Article.story_id.in_(ids), Source.enabled.is_(True))
+            .order_by(Article.story_id, Article.published_at, Article.id)
+        )
+    ).all()
+    out: dict[int, StoryInfo] = {}
+    for sid, name, _ in rows:
+        info = out.setdefault(sid, StoryInfo(sid, 0, []))
+        info.size += 1
+        if name not in info.sources:
+            info.sources.append(name)
+    return {k: v for k, v in out.items() if v.size > 1}
+
+
+async def story_articles(session: AsyncSession, story_id: int, limit: int = 30) -> list[tuple[Article, Source]]:
+    rows = await session.execute(
+        select(Article, Source)
+        .join(Source, Source.id == Article.source_id)
+        .where(Article.story_id == story_id, Source.enabled.is_(True))
+        .order_by(Article.published_at, Article.id)
+        .limit(limit)
+    )
+    return [(r[0], r[1]) for r in rows.all()]
+
+
+async def top_stories(
+    session: AsyncSession,
+    *,
+    hours: int = 12,
+    categories: Sequence[str] | None = None,
+    exclude_source_ids: Sequence[str] | None = None,
+    mute: Sequence[str] | None = None,
+    min_sources: int = 2,
+    limit: int = 6,
+) -> list[tuple[Article, Source]]:
+    """Stories most sources wrote about in the last `hours` (the story's head article)."""
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    conds = [Source.enabled.is_(True), Article.story_id.is_not(None), Article.published_at >= since]
+    if categories:
+        conds.append(Article.category.in_(list(categories)))
+    if exclude_source_ids:
+        conds.append(Article.source_id.not_in(list(exclude_source_ids)))
+    n_sources = func.count(func.distinct(Article.source_id))
+    ranked = (
+        await session.execute(
+            select(Article.story_id, n_sources, func.max(Article.published_at))
+            .join(Source, Source.id == Article.source_id)
+            .where(*conds)
+            .group_by(Article.story_id)
+            .having(n_sources >= min_sources)
+            .order_by(n_sources.desc(), func.max(Article.published_at).desc())
+            .limit(limit * 2)
+        )
+    ).all()
+    if not ranked:
+        return []
+    order = [r[0] for r in ranked]
+    stmt = (
+        select(Article, Source)
+        .join(Source, Source.id == Article.source_id)
+        .where(Article.id.in_(order), Source.enabled.is_(True))
+    )
+    mute_q = build_mute_tsquery(mute)
+    if mute_q:
+        stmt = stmt.where(_not_matching(mute_q))
+    if exclude_source_ids:
+        stmt = stmt.where(Article.source_id.not_in(list(exclude_source_ids)))
+    heads = {a.id: (a, s) for a, s in (await session.execute(stmt)).all()}
+    return [heads[i] for i in order if i in heads][:limit]
+
+
+async def latest_heads(session: AsyncSession, *, hours: int, categories: Sequence[str], limit: int) -> list[tuple[Article, Source]]:
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    rows = await session.execute(
+        select(Article, Source)
+        .join(Source, Source.id == Article.source_id)
+        .where(Source.enabled.is_(True), Article.published_at >= since, Article.category.in_(list(categories)), _is_story_head())
+        .order_by(Article.image_url.is_(None), Article.published_at.desc())
+        .limit(limit)
+    )
+    return [(r[0], r[1]) for r in rows.all()]
+
+
+# =================================================================== subscribers
+async def upsert_subscriber(session: AsyncSession, *, user_id: int, chat_id: int, language: str) -> Subscriber:
+    sub = await session.get(Subscriber, user_id)
+    if sub is None:
+        sub = Subscriber(user_id=user_id, chat_id=chat_id, language=language)
+        session.add(sub)
+    else:
+        sub.chat_id, sub.blocked = chat_id, False
+    await session.commit()
+    return sub
+
+
+async def get_subscriber(session: AsyncSession, user_id: int) -> Subscriber | None:
+    return await session.get(Subscriber, user_id)
+
+
+async def digest_subscribers(session: AsyncSession) -> list[Subscriber]:
+    rows = await session.scalars(
+        select(Subscriber).where(Subscriber.digest_enabled.is_(True), Subscriber.blocked.is_(False))
+    )
+    return list(rows.all())
+
+
+async def claim_digest(session: AsyncSession, user_id: int, slot: datetime) -> bool:
+    """Mark the digest for this slot as sent; False if another run already did."""
+    res = await session.execute(
+        update(Subscriber)
+        .where(
+            Subscriber.user_id == user_id,
+            or_(Subscriber.last_digest_at.is_(None), Subscriber.last_digest_at < slot),
+        )
+        .values(last_digest_at=datetime.now(timezone.utc))
+        .returning(Subscriber.user_id)
+    )
+    claimed = res.first() is not None
+    await session.commit()
+    return claimed
 
 
 async def get_article(session: AsyncSession, article_id: int) -> tuple[Article, Source] | None:

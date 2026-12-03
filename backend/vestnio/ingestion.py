@@ -84,14 +84,30 @@ class IngestionService:
         """Poll every enabled source once, concurrently (bounded)."""
         async with self.sessionmaker() as s:
             rows = [r for r in await repo.list_sources(s) if r.enabled]
-        return list(await asyncio.gather(*(self.poll_source(r) for r in rows)))
+        results = list(await asyncio.gather(*(self.poll_source(r) for r in rows)))
+        await self.cluster()
+        return results
 
     async def poll_due(self) -> list[SourceRunResult]:
         """Poll only the sources whose interval has elapsed (failing ones back off)."""
         now = datetime.now(timezone.utc)
         async with self.sessionmaker() as s:
             rows = [r for r in await repo.list_sources(s) if is_due(r, now)]
-        return list(await asyncio.gather(*(self.poll_source(r) for r in rows)))
+        results = list(await asyncio.gather(*(self.poll_source(r) for r in rows)))
+        await self.cluster()
+        return results
+
+    async def cluster(self) -> int:
+        """Group new articles into stories (serial, after the concurrent polls)."""
+        try:
+            async with self.sessionmaker() as s:
+                joined = await repo.assign_pending_stories(s)
+            if joined:
+                log.info("stories: %d new articles joined existing stories", joined)
+            return joined
+        except Exception:  # clustering must never break collection
+            log.exception("story clustering failed")
+            return 0
 
     async def poll_source_id(self, source_id: str) -> SourceRunResult | None:
         async with self.sessionmaker() as s:

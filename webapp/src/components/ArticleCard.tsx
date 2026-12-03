@@ -1,9 +1,9 @@
 import { memo, type MouseEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Article } from "../lib/api";
-import { relativeTime, t } from "../lib/i18n";
+import { relativeTime, sourcesLabel, storySources, t } from "../lib/i18n";
 import { navigate } from "../lib/router";
-import { toggleBookmark, useIsSaved } from "../lib/store";
+import { markRead, toggleBookmark, useIsRead, useIsSaved } from "../lib/store";
 import { haptic } from "../lib/telegram";
 import { ArticleImage } from "./ArticleImage";
 import { CategoryTag } from "./Category";
@@ -14,9 +14,34 @@ function useOpenArticle(article: Article) {
   return () => {
     // detail screen renders instantly from the feed item, then refreshes in background
     qc.setQueryData(["article", article.id], (old: Article | undefined) => old ?? article);
+    markRead(article.id);
     haptic.tap();
     navigate(`/article/${article.id}`);
   };
+}
+
+/** "◉◉◉ 4 источника" — shown when several sources reported the same news. */
+export function StoryBadge({ article, className = "" }: { article: Article; className?: string }) {
+  const names = article.story?.sources ?? [];
+  if (names.length < 2) return null;
+  return (
+    <span
+      className={`inline-flex max-w-full items-center gap-1.5 text-[12px] font-medium text-accent-ink ${className}`}
+      title={names.join(", ")}
+    >
+      <span className="flex shrink-0 -space-x-1.5">
+        {names.slice(0, 3).map((n) => (
+          <span
+            key={n}
+            className="grid h-[18px] w-[18px] place-items-center rounded-full border-2 border-[var(--bg)] bg-accent-soft text-[9px] font-bold text-accent-ink"
+          >
+            {n.replace(/^The /, "").slice(0, 1).toUpperCase()}
+          </span>
+        ))}
+      </span>
+      <span className="truncate">{sourcesLabel(names.length)}</span>
+    </span>
+  );
 }
 
 export function BookmarkButton({ article, className = "" }: { article: Article; className?: string }) {
@@ -83,6 +108,7 @@ export const FeaturedCard = memo(function FeaturedCard({ article }: { article: A
           </a>
         </h2>
         {article.summary && <p className="line-clamp-3 text-[14.5px] leading-[1.5] text-muted">{article.summary}</p>}
+        <StoryBadge article={article} />
         <div className="mt-0.5 flex items-center justify-between gap-3">
           <Meta article={article} />
           <BookmarkButton article={article} />
@@ -94,10 +120,11 @@ export const FeaturedCard = memo(function FeaturedCard({ article }: { article: A
 
 export const CompactCard = memo(function CompactCard({ article }: { article: Article }) {
   const open = useOpenArticle(article);
+  const seen = useIsRead(article.id);
   return (
     <article
       onClick={open}
-      className="press group flex cursor-pointer gap-3.5 rounded-[18px] p-3 transition-colors hover:bg-surface sm:card"
+      className={`press group flex cursor-pointer gap-3.5 rounded-[18px] p-3 transition-[background-color,opacity] hover:bg-surface sm:card ${seen ? "opacity-55" : ""}`}
       aria-label={article.title}
     >
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -108,6 +135,7 @@ export const CompactCard = memo(function CompactCard({ article }: { article: Art
         {!article.image_url && article.summary && (
           <p className="line-clamp-2 text-[13.5px] leading-[1.45] text-muted">{article.summary}</p>
         )}
+        <StoryBadge article={article} />
         <div className="mt-auto flex items-center justify-between gap-2 pt-0.5">
           <Meta article={article} />
           <BookmarkButton article={article} />
@@ -124,6 +152,44 @@ export const CompactCard = memo(function CompactCard({ article }: { article: Art
           hideOnError
         />
       )}
+    </article>
+  );
+});
+
+/** Card of the "Top now" carousel: picture, headline, who's reporting. */
+export const TopCard = memo(function TopCard({ article, rank }: { article: Article; rank: number }) {
+  const open = useOpenArticle(article);
+  const names = article.story?.sources ?? [article.source.name];
+  return (
+    <article
+      onClick={open}
+      className="card press relative flex w-[78vw] max-w-[300px] shrink-0 cursor-pointer snap-start flex-col overflow-hidden rounded-[20px] lg:w-[280px]"
+      aria-label={article.title}
+    >
+      {article.image_url ? (
+        <ArticleImage
+          src={article.image_url}
+          source={article.source.name}
+          category={article.category}
+          className="aspect-[16/8] w-full"
+          sizes="sm"
+          hideOnError
+        />
+      ) : (
+        <div className="h-12" />
+      )}
+      <span className="absolute top-2.5 left-2.5 grid h-7 min-w-7 place-items-center rounded-full bg-black/55 px-2 text-[13px] font-bold text-white backdrop-blur">
+        {rank}
+      </span>
+      <div className="flex flex-1 flex-col gap-1.5 p-3.5">
+        <h3 className={`text-[15px] leading-[1.3] font-semibold tracking-[-0.008em] ${article.image_url ? "line-clamp-3" : "line-clamp-6"}`}>
+          {article.title}
+        </h3>
+        <div className="mt-auto flex items-center justify-between gap-2 pt-1 text-[12px]">
+          <span className="truncate font-medium text-accent-ink">{storySources(names)}</span>
+          <span className="shrink-0 text-faint tabular-nums">{relativeTime(article.published_at)}</span>
+        </div>
+      </div>
     </article>
   );
 });

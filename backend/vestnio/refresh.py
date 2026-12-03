@@ -28,7 +28,30 @@ log = logging.getLogger("vestnio.refresh")
 STALE_AFTER = timedelta(minutes=15)
 LOCK_KEY = 0x56455354  # "VEST"
 _COOLDOWN_SECONDS = 60
+_DIGEST_COOLDOWN_SECONDS = 300
 _last_check = 0.0
+_last_digest_check = 0.0
+
+
+async def background_jobs(settings: Settings) -> None:
+    """Run after a feed request on serverless hosting: collect stale news, send due digests."""
+    await refresh_if_stale(settings)
+    await send_digests_if_due(settings)
+
+
+async def send_digests_if_due(settings: Settings) -> int:
+    """Backup for the scheduled `cli digest` run (claims make double sends impossible)."""
+    global _last_digest_check
+    if not settings.bot_token or time.monotonic() - _last_digest_check < _DIGEST_COOLDOWN_SECONDS:
+        return 0
+    _last_digest_check = time.monotonic()
+    from .digest import send_due_digests
+
+    try:
+        return await send_due_digests(settings, get_sessionmaker())
+    except Exception:
+        log.exception("digest delivery failed")
+        return 0
 
 
 async def refresh_if_stale(settings: Settings) -> bool:
