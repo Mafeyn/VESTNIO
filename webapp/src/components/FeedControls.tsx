@@ -16,7 +16,7 @@ export function SearchBar() {
   useEffect(() => setValue(f.q), [f.q]);
   useEffect(() => {
     if (value === f.q) return;
-    const id = setTimeout(() => filters.set({ q: value, sort: value.trim() ? f.sort : f.sort === "relevance" ? "newest" : f.sort }), 350);
+    const id = setTimeout(() => filters.set({ q: value, sort: value.trim() ? f.sort : f.sort === "relevance" ? "smart" : f.sort }), 350);
     return () => clearTimeout(id);
   }, [value, f.q, f.sort]);
 
@@ -49,7 +49,7 @@ export function SearchBar() {
           aria-label={t("clear")}
           onClick={() => {
             setValue("");
-            filters.set({ q: "", sort: f.sort === "relevance" ? "newest" : f.sort });
+            filters.set({ q: "", sort: f.sort === "relevance" ? "smart" : f.sort });
           }}
           className="absolute top-1/2 right-1.5 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-faint hover:text-text"
         >
@@ -92,7 +92,7 @@ export function CategoryChips() {
 
 export function FilterButton({ onClick }: { onClick: () => void }) {
   const f = useFilters();
-  const n = f.sources.length + (f.sort !== "newest" ? 1 : 0);
+  const n = f.sources.length + (f.sort !== "smart" ? 1 : 0);
   return (
     <button
       type="button"
@@ -132,7 +132,7 @@ export function ActiveSourcePills({ sources }: { sources: Source[] }) {
   );
 }
 
-const SORTS: Sort[] = ["newest", "oldest", "relevance"];
+const SORTS: Sort[] = ["smart", "newest", "oldest", "relevance"];
 
 export function FilterSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const f = useFilters();
@@ -170,7 +170,7 @@ export function FilterSheet({ open, onClose }: { open: boolean; onClose: () => v
           <h3 className="text-[18px] font-semibold tracking-[-0.01em]">{t("filters")}</h3>
           <button
             type="button"
-            onClick={() => setDraft({ sources: [], sort: "newest" })}
+            onClick={() => setDraft({ sources: [], sort: "smart" })}
             className="text-[14px] font-medium text-accent-ink"
           >
             {t("clear")}
@@ -178,7 +178,7 @@ export function FilterSheet({ open, onClose }: { open: boolean; onClose: () => v
         </header>
 
         <div className="flex-1 overflow-y-auto px-5 pb-4">
-          <div className="mt-2 grid grid-cols-3 gap-1 rounded-[14px] bg-surface p-1">
+          <div className="mt-2 grid grid-cols-2 gap-1 rounded-[14px] bg-surface p-1">
             {SORTS.map((s) => {
               const disabled = s === "relevance" && !f.q.trim();
               return (

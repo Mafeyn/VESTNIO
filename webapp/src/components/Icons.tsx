@@ -45,6 +45,17 @@ export const SourcesIcon = (p: P) => (
     <path d="M5 19a2 2 0 1 0 0-.01M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16" />
   </Svg>
 );
+export const ListIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M8.5 6.5h12M8.5 12h12M8.5 17.5h12M4 6.5h.01M4 12h.01M4 17.5h.01" />
+  </Svg>
+);
+export const CardsIcon = (p: P) => (
+  <Svg {...p}>
+    <rect x="3.5" y="4" width="17" height="9" rx="2" />
+    <path d="M3.5 17h17M3.5 20.5h11" />
+  </Svg>
+);
 export const BookmarkIcon = ({ filled, ...p }: P & { filled?: boolean }) => (
   <Svg {...p} fill={filled ? "currentColor" : "none"}>
     <path d="M6.5 3.5h11a1 1 0 0 1 1 1V21l-6.5-4.2L5.5 21V4.5a1 1 0 0 1 1-1Z" />

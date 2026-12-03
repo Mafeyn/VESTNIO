@@ -11,6 +11,7 @@ const en = {
   world: "World",
   technology: "Technology",
   searchPlaceholder: "Search news",
+  smart: "Smart",
   newest: "Newest",
   oldest: "Oldest",
   relevance: "Most relevant",
@@ -72,6 +73,16 @@ const en = {
   hidden: "Hidden",
   prevArticle: "Previous",
   nextArticle: "Next",
+  forYou: "For you",
+  forYouHint: "based on what you read",
+  related: "More on this topic",
+  now: "Now",
+  today: "Today",
+  yesterday: "Yesterday",
+  listView: "List view",
+  cardView: "Card view",
+  sourcesShort: "{n} sources",
+  updatedAgo: "updated {t}",
 };
 
 type Dict = typeof en;
@@ -86,6 +97,7 @@ const ru: Dict = {
   world: "Мир",
   technology: "Технологии",
   searchPlaceholder: "Поиск новостей",
+  smart: "Умная лента",
   newest: "Сначала новые",
   oldest: "Сначала старые",
   relevance: "По релевантности",
@@ -147,6 +159,16 @@ const ru: Dict = {
   hidden: "Скрыт",
   prevArticle: "Предыдущая",
   nextArticle: "Следующая",
+  forYou: "Для вас",
+  forYouHint: "по тому, что вы читаете",
+  related: "Ещё по теме",
+  now: "Сейчас",
+  today: "Сегодня",
+  yesterday: "Вчера",
+  listView: "Списком",
+  cardView: "Карточками",
+  sourcesShort: "{n} источн.",
+  updatedAgo: "обновлено {t}",
 };
 
 export const locale = uiLanguage().toLowerCase().startsWith("ru") ? "ru" : "en";
@@ -193,6 +215,19 @@ export function sourcesLabel(n: number): string {
 export function storySources(names: string[], shown = 2): string {
   const more = names.length - shown;
   return names.slice(0, shown).join(", ") + (more > 0 ? ` +${more}` : "");
+}
+
+const dayFmt = new Intl.DateTimeFormat(locale, { day: "numeric", month: "long" });
+
+/** Feed section of a timestamp: "Now" (< 3 h), "Today", "Yesterday", "2 December". */
+export function timeBucket(iso: string, now = Date.now()): string {
+  const d = new Date(iso);
+  if (now - d.getTime() < 3 * 3600_000) return t("now");
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  if (d >= today) return t("today");
+  if (d.getTime() >= today.getTime() - 86400_000) return t("yesterday");
+  return dayFmt.format(d);
 }
 
 export function fullDate(iso: string): string {

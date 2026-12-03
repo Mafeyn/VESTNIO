@@ -158,3 +158,57 @@ async def test_api_story_fields(sessionmaker, settings):
         detail = (await c.get(f"/api/v1/articles/{tg['id']}")).json()["data"]
         assert detail["story"]["id"] == summit["id"]
         assert (await c.get("/api/v1/articles?mute=" + "&mute=".join(["x"] * 31))).status_code == 422
+
+
+# --------------------------------------------------------- smart feed, recs
+@requires_db
+async def test_smart_sort_lifts_big_stories(sessionmaker):
+    await _seed(sessionmaker)
+    async with sessionmaker() as s:
+        smart, cursor = await repo.query_articles(s, repo.ArticleQuery(sort="smart", limit=2))
+        # both multi-source stories outrank the 1-hour-old single GTA post:
+        # rate story 1 h ago + 90 min bonus, summit 3 h ago + 2 × 90 min
+        assert [a.title for a, _ in smart] == [
+            "ЦБ сохранил ключевую ставку на уровне 16%",
+            "Путин провёл переговоры с Си Цзиньпином в Пекине",
+        ]
+        assert smart[0][0].rank_at > smart[0][0].published_at
+        rest, _ = await repo.query_articles(s, repo.ArticleQuery(sort="smart", cursor=cursor, limit=10))
+        ids = [a.id for a, _ in smart + rest]
+        assert len(ids) == len(set(ids)) == 4  # cursor pages don't overlap
+        assert rest[0][0].title == "Вышел трейлер GTA 6"
+
+
+@requires_db
+async def test_related_and_for_you(sessionmaker, settings):
+    await _seed(sessionmaker)
+    extra = SourceConfig(id="ria", name="РИА", url="https://ria.example/rss", category="world", method="rss")
+    async with sessionmaker() as s:
+        await repo.sync_sources(s, SOURCES + [extra], 15)
+        for i, title in enumerate(["Путин обсудит с Си Цзиньпином торговлю", "Курс рубля к юаню вырос"]):
+            item = RawItem(title=title, url=f"https://ria.example/{i}", external_id=f"ria-{i}", published=NOW - timedelta(minutes=30))
+            await repo.insert_articles(s, [normalize(item, extra)])
+        await repo.assign_pending_stories(s)
+        rows, _ = await repo.query_articles(s, repo.ArticleQuery(limit=50))
+        by_title = {a.title: a for a, _ in rows}
+        summit = by_title["Путин провёл переговоры с Си Цзиньпином в Пекине"]
+
+        related = await repo.related_articles(s, summit.id)
+        assert [a.title for a, _ in related] == ["Путин обсудит с Си Цзиньпином торговлю"]
+
+        recs = await repo.for_you(s, [summit.id])
+        titles = [a.title for a, _ in recs]
+        assert titles[0] == "Путин обсудит с Си Цзиньпином торговлю"  # same words, category, fresh
+        assert summit.title not in titles  # already read
+        assert titles[-1] == "Вышел трейлер GTA 6"  # other category ranks last
+        assert await repo.for_you(s, []) == []
+
+    app = create_app(settings)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/foryou?read={summit.id}")
+        assert r.status_code == 200 and r.json()["data"][0]["title"] == "Путин обсудит с Си Цзиньпином торговлю"
+        assert (await c.get("/api/v1/foryou?read=1,x")).status_code == 422
+        rel = (await c.get(f"/api/v1/articles/{summit.id}/related")).json()["data"]
+        assert len(rel) == 1
+        feed = (await c.get("/api/v1/articles?sort=smart&limit=2")).json()
+        assert feed["meta"]["sort"] == "smart" and feed["data"][0]["rank_at"]

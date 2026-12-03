@@ -118,9 +118,10 @@ export const FeaturedCard = memo(function FeaturedCard({ article }: { article: A
   );
 });
 
-export const CompactCard = memo(function CompactCard({ article }: { article: Article }) {
+export const CompactCard = memo(function CompactCard({ article, dense = false }: { article: Article; dense?: boolean }) {
   const open = useOpenArticle(article);
   const seen = useIsRead(article.id);
+  if (dense) return <DenseRow article={article} seen={seen} open={open} />;
   return (
     <article
       onClick={open}
@@ -187,8 +188,69 @@ export const TopCard = memo(function TopCard({ article, rank }: { article: Artic
         </h3>
         <div className="mt-auto flex items-center justify-between gap-2 pt-1 text-[12px]">
           <span className="truncate font-medium text-accent-ink">{storySources(names)}</span>
-          <span className="shrink-0 text-faint tabular-nums">{relativeTime(article.published_at)}</span>
+          <span className="shrink-0 text-faint tabular-nums">{relativeTime(article.story?.updated_at ?? article.published_at)}</span>
         </div>
+      </div>
+    </article>
+  );
+});
+
+/** List view row: headline and meta only — many stories per screen. */
+function DenseRow({ article, seen, open }: { article: Article; seen: boolean; open: () => void }) {
+  const n = article.story?.sources.length ?? 0;
+  return (
+    <article
+      onClick={open}
+      className={`press flex cursor-pointer items-start gap-3 border-b border-line px-1 py-2.5 last:border-0 ${seen ? "opacity-55" : ""}`}
+      aria-label={article.title}
+    >
+      <span className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: `var(--c-${article.category})` }} />
+      <div className="min-w-0 flex-1">
+        <h3 className="line-clamp-2 text-[14.5px] leading-[1.32] font-medium">{article.title}</h3>
+        <div className="mt-1 flex items-center gap-1.5 text-[12px] text-muted">
+          <span className="truncate">{article.source.name}</span>
+          {n > 1 && <span className="shrink-0 font-medium text-accent-ink">+{n - 1}</span>}
+          <span className="text-faint">·</span>
+          <span className="shrink-0 tabular-nums">{relativeTime(article.published_at)}</span>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+/** A big story (3+ sources): wide picture, headline, who's reporting. */
+export const StoryCard = memo(function StoryCard({ article }: { article: Article }) {
+  const open = useOpenArticle(article);
+  const seen = useIsRead(article.id);
+  const names = article.story?.sources ?? [];
+  return (
+    <article
+      onClick={open}
+      className={`card press my-1.5 cursor-pointer overflow-hidden rounded-[20px] lg:my-0 ${seen ? "opacity-55" : ""}`}
+      aria-label={article.title}
+    >
+      {article.image_url && (
+        <ArticleImage
+          src={article.image_url}
+          source={article.source.name}
+          category={article.category}
+          className="aspect-[2/1] w-full"
+          hideOnError
+        />
+      )}
+      <div className="flex flex-col gap-2 p-4 pb-3">
+        <div className="flex items-center justify-between gap-2">
+          <CategoryTag category={article.category} />
+          <span className="text-[12px] text-faint tabular-nums">
+            {article.story?.updated_at ? t("updatedAgo", { t: relativeTime(article.story.updated_at) }) : relativeTime(article.published_at)}
+          </span>
+        </div>
+        <h3 className="text-[17px] leading-[1.28] font-semibold tracking-[-0.01em] text-pretty">{article.title}</h3>
+        <div className="flex items-center justify-between gap-2">
+          <StoryBadge article={article} />
+          <BookmarkButton article={article} />
+        </div>
+        <p className="truncate text-[12.5px] text-muted">{names.join(" · ")}</p>
       </div>
     </article>
   );

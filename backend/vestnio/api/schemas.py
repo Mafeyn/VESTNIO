@@ -34,6 +34,7 @@ class StoryRef(_Model):
     id: int
     size: int  # articles in the story
     sources: list[str]  # distinct source names, first reporter first
+    updated_at: datetime | None = None  # newest publication in the story
 
 
 class ArticleOut(_Model):
@@ -48,6 +49,7 @@ class ArticleOut(_Model):
     category: str
     source: SourceRef
     story: StoryRef | None = None  # set when 2+ articles report the same news
+    rank_at: datetime | None = None  # smart-feed sort key (story freshness + importance)
 
 
 class ArticleDetailOut(ArticleOut):

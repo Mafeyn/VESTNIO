@@ -141,6 +141,7 @@ async def cmd_stories(days: int) -> int:
 
     async with get_sessionmaker()() as s:
         joined = await repo.assign_pending_stories(s, max_age=timedelta(days=days))
+        await repo.rerank_recent(s, days=days)
     await dispose_engine()
     print(f"{joined} articles joined existing stories")
     return 0

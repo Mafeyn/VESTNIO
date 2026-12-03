@@ -25,6 +25,9 @@ MIN_SHARED = 3
 MIN_OVERLAP = 0.6  # shared / terms of the shorter headline
 MIN_JACCARD = 0.3  # shared / union — keeps a short headline from swallowing long ones
 STORY_WINDOW = timedelta(hours=36)
+# smart feed: a story ranks as if published RANK_BONUS later per extra source (capped)
+RANK_BONUS_MINUTES = 90
+RANK_BONUS_CAP_MINUTES = 6 * 60
 
 _WORD = re.compile(r"[^\W\d_]{3,}|\d{2,}", re.UNICODE)
 _STOP = set(
@@ -74,3 +77,8 @@ def best_match(terms: set[str], candidates: list[tuple[int, set[str]]]) -> int |
         if score > best_score:
             best, best_score = story_id, score
     return best
+
+
+def overlap(a: set[str], b: set[str]) -> int:
+    """Shared stems: a looser signal than `same_story`, used for "related" news."""
+    return len(a & b)

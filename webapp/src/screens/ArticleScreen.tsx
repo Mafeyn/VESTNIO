@@ -58,6 +58,17 @@ export function ArticleScreen({ id }: { id: number }) {
     staleTime: 120_000,
   });
   const others = (story.data ?? []).filter((o) => o.id !== id);
+  const related = useQuery({
+    queryKey: ["related", id],
+    queryFn: ({ signal }) => api.related(id, signal).then((r) => r.data),
+    enabled: Boolean(q.data),
+    staleTime: 5 * 60_000,
+  });
+  const openOther = (o: Article) => {
+    haptic.tap();
+    qc.setQueryData(["article", o.id], (old: Article | undefined) => old ?? o);
+    navigate(`/article/${o.id}`);
+  };
 
   const a = q.data;
   if (!a) {
@@ -145,38 +156,14 @@ export function ArticleScreen({ id }: { id: number }) {
       <p className="mt-3 text-center text-[12.5px] text-faint">{host}</p>
 
       {others.length > 0 && (
-        <section className="mt-9">
-          <h2 className="mb-2 flex items-baseline justify-between px-1">
-            <span className="text-[13px] font-semibold tracking-[0.1em] text-faint uppercase">{t("alsoReporting")}</span>
-            <span className="text-[12.5px] text-faint">{sourcesLabel(new Set(story.data!.map((o) => o.source.name)).size)}</span>
-          </h2>
-          <ul className="card overflow-hidden rounded-[18px]">
-            {others.map((o) => (
-              <li key={o.id} className="border-b border-line last:border-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    haptic.tap();
-                    qc.setQueryData(["article", o.id], (old: Article | undefined) => old ?? o);
-                    navigate(`/article/${o.id}`);
-                  }}
-                  className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 text-[12.5px] text-muted">
-                      <span className="truncate font-semibold text-text/85">{o.source.name}</span>
-                      <span className="text-faint">·</span>
-                      <span className="shrink-0">{relativeTime(o.published_at)}</span>
-                    </div>
-                    <p className="mt-0.5 line-clamp-2 text-[14.5px] leading-[1.35]">{o.title}</p>
-                  </div>
-                  <ChevronRight size={18} className="mt-3 shrink-0 text-faint" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
+        <MiniList
+          title={t("alsoReporting")}
+          aside={sourcesLabel(new Set(story.data!.map((o) => o.source.name)).size)}
+          items={others}
+          onOpen={openOther}
+        />
       )}
+      {(related.data?.length ?? 0) > 0 && <MiniList title={t("related")} items={related.data!} onOpen={openOther} />}
 
       {(prev != null || next != null) && (
         <nav className="mt-8 grid grid-cols-2 gap-3">
@@ -199,6 +186,48 @@ export function ArticleScreen({ id }: { id: number }) {
         </nav>
       )}
     </article>
+  );
+}
+
+function MiniList({
+  title,
+  aside,
+  items,
+  onOpen,
+}: {
+  title: string;
+  aside?: string;
+  items: Article[];
+  onOpen: (a: Article) => void;
+}) {
+  return (
+    <section className="mt-9">
+      <h2 className="mb-2 flex items-baseline justify-between px-1">
+        <span className="text-[13px] font-semibold tracking-[0.1em] text-faint uppercase">{title}</span>
+        {aside && <span className="text-[12.5px] text-faint">{aside}</span>}
+      </h2>
+      <ul className="card overflow-hidden rounded-[18px]">
+        {items.map((o) => (
+          <li key={o.id} className="border-b border-line last:border-0">
+            <button
+              type="button"
+              onClick={() => onOpen(o)}
+              className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-[12.5px] text-muted">
+                  <span className="truncate font-semibold text-text/85">{o.source.name}</span>
+                  <span className="text-faint">·</span>
+                  <span className="shrink-0">{relativeTime(o.published_at)}</span>
+                </div>
+                <p className="mt-0.5 line-clamp-2 text-[14.5px] leading-[1.35]">{o.title}</p>
+              </div>
+              <ChevronRight size={18} className="mt-3 shrink-0 text-faint" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

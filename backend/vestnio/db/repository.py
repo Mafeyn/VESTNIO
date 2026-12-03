@@ -20,7 +20,7 @@ from .. import stories
 from .models import Article, IngestionRun, Source, Subscriber
 
 RUN_RETENTION = timedelta(days=7)
-Sort = Literal["newest", "oldest", "relevance"]
+Sort = Literal["smart", "newest", "oldest", "relevance"]
 
 
 # ======================================================================= sources
@@ -269,6 +269,7 @@ async def insert_articles(session: AsyncSession, articles: Sequence[NormalizedAr
             published_estimated=a.published_estimated,
             language=a.language,
             title_fp=a.title_fp,
+            rank_at=a.published_at,
         )
         for a in articles
         if not (a.title_fp and a.title_fp in known_fps)
@@ -377,7 +378,12 @@ async def query_articles(
     cur = decode_cursor(q.cursor, sort) if q.cursor else None
     offset = 0
 
-    if sort == "newest":
+    if sort == "smart":  # story freshness + importance (see stories.RANK_BONUS_MINUTES)
+        rank = func.coalesce(Article.rank_at, Article.published_at)
+        if cur:
+            conds.append(tuple_(rank, Article.id) < tuple_(cur["t"], cur["i"]))
+        order = (rank.desc(), Article.id.desc())
+    elif sort == "newest":
         if cur:
             conds.append(tuple_(Article.published_at, Article.id) < tuple_(cur["t"], cur["i"]))
         order = (Article.published_at.desc(), Article.id.desc())
@@ -400,6 +406,9 @@ async def query_articles(
         last = rows[-1][0]
         if sort == "relevance":
             next_cursor = encode_cursor({"s": sort, "o": offset + q.limit})
+        elif sort == "smart":
+            t = last.rank_at or last.published_at
+            next_cursor = encode_cursor({"s": sort, "t": t.isoformat(), "i": last.id})
         else:
             next_cursor = encode_cursor({"s": sort, "t": last.published_at.isoformat(), "i": last.id})
     return rows, next_cursor
@@ -420,6 +429,7 @@ class StoryInfo:
     id: int
     size: int  # articles from enabled sources
     sources: list[str]  # distinct source names, first reporter first
+    updated_at: datetime | None = None  # newest publication in the story
 
 
 async def assign_pending_stories(session: AsyncSession, *, max_age: timedelta = timedelta(days=2)) -> int:
@@ -457,8 +467,42 @@ async def assign_pending_stories(session: AsyncSession, *, max_age: timedelta = 
         updates.append({"id": p.id, "story_id": story_id, "title_terms": terms})
         pool.append((story_id, tset, p.published_at))
     await session.execute(update(Article), updates)
+    grown = {u["story_id"] for u in updates if u["story_id"] != u["id"]}
+    if grown:
+        await rerank_stories(session, grown)
     await session.commit()
     return joined
+
+
+async def rerank_recent(session: AsyncSession, *, days: int) -> None:
+    """Recompute the smart-feed key of every multi-article story of the last `days`."""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    ids = (
+        await session.scalars(
+            select(Article.story_id)
+            .where(Article.story_id.is_not(None), Article.published_at >= since, Article.story_id != Article.id)
+            .distinct()
+        )
+    ).all()
+    if ids:
+        await rerank_stories(session, set(ids))
+    await session.commit()
+
+
+async def rerank_stories(session: AsyncSession, story_ids: set[int]) -> None:
+    """Smart-feed key of each story head: its newest publication plus a bonus per extra source."""
+    await session.execute(
+        text(
+            """
+            UPDATE articles h
+               SET rank_at = s.last + make_interval(mins => LEAST(:cap, :bonus * (s.n - 1))::int)
+              FROM (SELECT story_id, max(published_at) AS last, count(DISTINCT source_id) AS n
+                      FROM articles WHERE story_id = ANY(:ids) GROUP BY story_id) s
+             WHERE h.id = s.story_id
+            """
+        ),
+        {"ids": list(story_ids), "cap": stories.RANK_BONUS_CAP_MINUTES, "bonus": stories.RANK_BONUS_MINUTES},
+    )
 
 
 async def story_info(session: AsyncSession, story_ids: Sequence[int]) -> dict[int, StoryInfo]:
@@ -475,9 +519,10 @@ async def story_info(session: AsyncSession, story_ids: Sequence[int]) -> dict[in
         )
     ).all()
     out: dict[int, StoryInfo] = {}
-    for sid, name, _ in rows:
+    for sid, name, published in rows:
         info = out.setdefault(sid, StoryInfo(sid, 0, []))
         info.size += 1
+        info.updated_at = max(info.updated_at or published, published)
         if name not in info.sources:
             info.sources.append(name)
     return {k: v for k, v in out.items() if v.size > 1}
@@ -550,6 +595,142 @@ async def latest_heads(session: AsyncSession, *, hours: int, categories: Sequenc
         .limit(limit)
     )
     return [(r[0], r[1]) for r in rows.all()]
+
+
+# =============================================================== recommendations
+async def _scored_candidates(
+    session: AsyncSession,
+    *,
+    hours: int,
+    exclude_ids: set[int],
+    exclude_stories: set[int],
+    exclude_source_ids: Sequence[str] | None,
+    mute: Sequence[str] | None,
+    categories: Sequence[str] | None = None,
+    limit: int = 600,
+):
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    stmt = (
+        select(Article.id, Article.story_id, Article.source_id, Article.category, Article.title_terms, Article.published_at)
+        .join(Source, Source.id == Article.source_id)
+        .where(Source.enabled.is_(True), Article.published_at >= since, Article.title_terms.is_not(None), _is_story_head())
+        .order_by(Article.published_at.desc())
+        .limit(limit)
+    )
+    if categories:
+        stmt = stmt.where(Article.category.in_(list(categories)))
+    if exclude_source_ids:
+        stmt = stmt.where(Article.source_id.not_in(list(exclude_source_ids)))
+    mute_q = build_mute_tsquery(mute)
+    if mute_q:
+        stmt = stmt.where(_not_matching(mute_q))
+    rows = (await session.execute(stmt)).all()
+    return [r for r in rows if r.id not in exclude_ids and (r.story_id or r.id) not in exclude_stories]
+
+
+async def _load_ranked(session: AsyncSession, ids: list[int]) -> list[tuple[Article, Source]]:
+    if not ids:
+        return []
+    rows = await session.execute(
+        select(Article, Source).join(Source, Source.id == Article.source_id).where(Article.id.in_(ids))
+    )
+    by_id = {a.id: (a, s) for a, s in rows.all()}
+    return [by_id[i] for i in ids if i in by_id]
+
+
+async def related_articles(session: AsyncSession, article_id: int, limit: int = 5) -> list[tuple[Article, Source]]:
+    """Other recent stories on the same topic (shared headline stems), not the same story."""
+    base = await session.get(Article, article_id)
+    if base is None:
+        return []
+    terms = set((base.title_terms or stories.title_terms(base.title)).split())
+    if not terms:
+        return []
+    cands = await _scored_candidates(
+        session, hours=72, exclude_ids={base.id}, exclude_stories={base.story_id or base.id},
+        exclude_source_ids=None, mute=None,
+    )
+    now = datetime.now(timezone.utc)
+    scored = []
+    for c in cands:
+        shared = stories.overlap(terms, set(c.title_terms.split()))
+        if shared < 2:
+            continue
+        age_h = max(0.0, (now - c.published_at).total_seconds() / 3600)
+        score = shared + (0.5 if c.category == base.category else 0) - age_h / 72
+        scored.append((score, c.id))
+    scored.sort(reverse=True)
+    return await _load_ranked(session, [i for _, i in scored[:limit]])
+
+
+async def for_you(
+    session: AsyncSession,
+    read_ids: Sequence[int],
+    *,
+    exclude_source_ids: Sequence[str] | None = None,
+    mute: Sequence[str] | None = None,
+    limit: int = 10,
+) -> list[tuple[Article, Source]]:
+    """Recommendations from what this reader opened (ids kept on their device):
+    favourite categories and sources plus headline words, mixed with importance and freshness."""
+    read_ids = list(dict.fromkeys(read_ids))[-60:]
+    if not read_ids:
+        return []
+    history = (
+        await session.execute(
+            select(Article.id, Article.story_id, Article.source_id, Article.category, Article.title, Article.title_terms)
+            .where(Article.id.in_(read_ids))
+        )
+    ).all()
+    if not history:
+        return []
+    n = len(history)
+    cat_w: dict[str, float] = {}
+    src_w: dict[str, float] = {}
+    term_w: dict[str, float] = {}
+    for h in history:
+        cat_w[h.category] = cat_w.get(h.category, 0) + 1 / n
+        src_w[h.source_id] = src_w.get(h.source_id, 0) + 1 / n
+        for t in (h.title_terms or stories.title_terms(h.title)).split():
+            term_w[t] = term_w.get(t, 0) + 1
+    cands = await _scored_candidates(
+        session, hours=36, exclude_ids=set(read_ids), exclude_stories={h.story_id or h.id for h in history},
+        exclude_source_ids=exclude_source_ids, mute=mute,
+    )
+    if not cands:
+        return []
+    sizes = dict(
+        (
+            await session.execute(
+                select(Article.story_id, func.count(func.distinct(Article.source_id)))
+                .where(Article.story_id.in_([c.id for c in cands]))
+                .group_by(Article.story_id)
+            )
+        ).all()
+    )
+    now = datetime.now(timezone.utc)
+    scored = []
+    for c in cands:
+        words = sum(min(term_w.get(t, 0), 3) for t in c.title_terms.split())
+        age_h = max(0.0, (now - c.published_at).total_seconds() / 3600)
+        score = (
+            2 * cat_w.get(c.category, 0)  # favourite topics
+            + 1 * src_w.get(c.source_id, 0)  # favourite sources
+            + 0.8 * min(words, 5)  # headline words of what was read
+            + 0.4 * (sizes.get(c.id, 1) - 1)  # importance: more sources
+            - age_h / 12
+        )
+        scored.append((score, c.id, c.source_id))
+    scored.sort(reverse=True)
+    picked, per_source = [], {}
+    for _, cid, sid in scored:  # variety: at most 2 from one source
+        if per_source.get(sid, 0) >= 2:
+            continue
+        per_source[sid] = per_source.get(sid, 0) + 1
+        picked.append(cid)
+        if len(picked) >= limit:
+            break
+    return await _load_ranked(session, picked)
 
 
 # =================================================================== subscribers

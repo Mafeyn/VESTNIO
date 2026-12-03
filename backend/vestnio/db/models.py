@@ -73,6 +73,7 @@ class Article(Base):
         Index("ix_articles_title_fp", "title_fp", "published_at"),
         Index("ix_articles_search", "search_vector", postgresql_using="gin"),
         Index("ix_articles_story", "story_id"),
+        Index("ix_articles_rank", text("rank_at DESC"), text("id DESC")),
         Index("ix_articles_unclustered", "fetched_at", postgresql_where=text("story_id IS NULL")),
     )
 
@@ -94,6 +95,8 @@ class Article(Base):
     # stories (vestnio.stories): id of the story's first article; NULL = not clustered yet
     story_id: Mapped[int | None] = mapped_column(BigInteger)
     title_terms: Mapped[str | None] = mapped_column(Text)
+    # smart feed sort key: newest publication of the story + a bonus per extra source
+    rank_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # 'simple' config: no stemming/stop-words, so it works for any article language
     search_vector: Mapped[str] = mapped_column(
         TSVECTOR,

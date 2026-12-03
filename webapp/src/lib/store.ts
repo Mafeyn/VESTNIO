@@ -43,8 +43,8 @@ export interface Filters {
 }
 
 export const filters = createStore<Filters>(
-  { category: null, sources: [], q: "", sort: "newest" },
-  { key: "vestnio.filters.v1", storage: () => sessionStorage },
+  { category: null, sources: [], q: "", sort: "smart" },
+  { key: "vestnio.filters.v2", storage: () => sessionStorage },
 );
 
 export function useFilters(): Filters {
@@ -85,10 +85,12 @@ export function toggleBookmark(article: Article): boolean {
 export interface Prefs {
   hiddenSources: string[];
   muted: string[];
+  /** list view: headlines only, no pictures */
+  compact: boolean;
 }
 
 export const prefs = createStore<Prefs>(
-  { hiddenSources: [], muted: [] },
+  { hiddenSources: [], muted: [], compact: false },
   { key: "vestnio.prefs.v1", storage: () => localStorage },
 );
 
@@ -121,6 +123,15 @@ read.subscribe(() => (readSet = new Set(read.get().ids)));
 export function markRead(id: number) {
   if (readSet.has(id)) return;
   read.set({ ids: [...read.get().ids, id].slice(-3000) });
+}
+
+/** The most recently opened articles, newest last (the "For you" profile; never leaves the device except as ids). */
+export function recentReadIds(n = 40): number[] {
+  return read.get().ids.slice(-n);
+}
+
+export function useReadCount(): number {
+  return useSyncExternalStore(read.subscribe, () => read.get().ids.length);
 }
 
 export function useIsRead(id: number): boolean {

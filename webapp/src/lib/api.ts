@@ -1,7 +1,7 @@
 /** Typed client for the VESTNIO REST API, resilient to flaky mobile networks. */
 
 export type CategoryId = "gaming" | "world" | "technology";
-export type Sort = "newest" | "oldest" | "relevance";
+export type Sort = "smart" | "newest" | "oldest" | "relevance";
 
 export interface SourceRef {
   id: string;
@@ -22,6 +22,8 @@ export interface Article {
   source: SourceRef;
   /** set when 2+ sources reported the same news */
   story?: StoryRef | null;
+  /** smart-feed sort key: story freshness + importance */
+  rank_at?: string | null;
 }
 
 /** The same news reported by several sources. */
@@ -29,6 +31,8 @@ export interface StoryRef {
   id: number;
   size: number;
   sources: string[];
+  /** newest publication in the story */
+  updated_at?: string | null;
 }
 
 export interface Category {
@@ -132,7 +136,7 @@ export function feedQueryString(p: FeedParams): string {
   if (p.sources?.length) qs.set("source", p.sources.join(","));
   appendPrefs(qs, p);
   if (p.q?.trim()) qs.set("q", p.q.trim());
-  if (p.sort && p.sort !== "newest") qs.set("sort", p.sort);
+  if (p.sort) qs.set("sort", p.sort);
   if (p.cursor) qs.set("cursor", p.cursor);
   qs.set("limit", String(p.limit ?? 20));
   return qs.toString();
@@ -156,6 +160,12 @@ export const api = {
   article: (id: number, signal?: AbortSignal) => request<Article>(`/api/v1/articles/${id}`, signal),
   top: (p: FeedPrefs & { category?: CategoryId | null }, signal?: AbortSignal) =>
     request<Article[]>(`/api/v1/top?${topQueryString(p)}`, signal),
+  related: (id: number, signal?: AbortSignal) => request<Article[]>(`/api/v1/articles/${id}/related`, signal),
+  forYou: (read: number[], p: FeedPrefs, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ read: read.join(","), limit: "10" });
+    appendPrefs(qs, p);
+    return request<Article[]>(`/api/v1/foryou?${qs}`, signal);
+  },
   story: (id: number, signal?: AbortSignal) => request<Article[]>(`/api/v1/stories/${id}`, signal),
   categories: (signal?: AbortSignal) => request<Category[]>("/api/v1/categories", signal),
   sources: (signal?: AbortSignal) => request<Source[]>("/api/v1/sources", signal),

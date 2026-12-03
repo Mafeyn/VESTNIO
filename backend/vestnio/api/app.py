@@ -2,6 +2,8 @@
 
     GET  /api/v1/articles          feed: search, filters, sorting, cursor pagination
     GET  /api/v1/articles/{id}     single article
+    GET  /api/v1/articles/{id}/related   other stories on the same topic
+    GET  /api/v1/foryou            recommendations from the reader's opened articles
     GET  /api/v1/top               "top now": stories reported by the most sources
     GET  /api/v1/stories/{id}      every article of one story
     GET  /api/v1/categories        categories with counts
@@ -112,7 +114,8 @@ def _article_out(a, s, detail: bool = False, stories: dict | None = None) -> Art
         language=a.language,
         category=a.category,
         source=SourceRef(id=s.id, name=s.name, homepage=s.homepage),
-        story=StoryRef(id=info.id, size=info.size, sources=info.sources) if info else None,
+        story=StoryRef(id=info.id, size=info.size, sources=info.sources, updated_at=info.updated_at) if info else None,
+        rank_at=a.rank_at or a.published_at,
     )
     if detail:
         return ArticleDetailOut(**data, canonical_url=a.canonical_url, fetched_at=a.fetched_at)
@@ -196,7 +199,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         mute: Annotated[list[str] | None, Query(description="hide articles with these words/phrases")] = None,
         collapse: Annotated[bool, Query(description="one card per story")] = True,
         q: Annotated[str | None, Query(max_length=200, description="full-text search in headlines and summaries")] = None,
-        sort: Literal["newest", "oldest", "relevance"] = "newest",
+        sort: Literal["smart", "newest", "oldest", "relevance"] = "newest",
         since: datetime | None = None,
         until: datetime | None = None,
         has_image: bool | None = None,
@@ -268,6 +271,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         stories = await repo.story_info(session, [a.story_id for a, _ in rows if a.story_id])
         response.headers["Cache-Control"] = META_CACHE
+        return Envelope(data=[_article_out(a, s, stories=stories) for a, s in rows], meta=ListMeta(count=len(rows)))
+
+    @app.get("/api/v1/articles/{article_id}/related", response_model=Envelope[list[ArticleOut]])
+    async def related(
+        response: Response, session: SessionDep, article_id: Annotated[int, PathParam(ge=1, le=2**62)],
+        limit: Annotated[int, Query(ge=1, le=10)] = 5,
+    ):
+        """Other recent stories on the same topic (not the same story)."""
+        rows = await repo.related_articles(session, article_id, limit)
+        stories = await repo.story_info(session, [a.story_id for a, _ in rows if a.story_id])
+        response.headers["Cache-Control"] = META_CACHE
+        return Envelope(data=[_article_out(a, s, stories=stories) for a, s in rows], meta=ListMeta(count=len(rows)))
+
+    @app.get("/api/v1/foryou", response_model=Envelope[list[ArticleOut]])
+    async def foryou(
+        response: Response,
+        session: SessionDep,
+        read: Annotated[str, Query(max_length=1200, description="ids of articles the reader opened, comma-separated")] = "",
+        limit: Annotated[int, Query(ge=1, le=20)] = 10,
+        exclude_source: Annotated[list[str] | None, Query()] = None,
+        mute: Annotated[list[str] | None, Query()] = None,
+    ):
+        """Recommendations computed from the reader's own history, which stays on their device."""
+        try:
+            ids = [int(x) for x in read.split(",") if x.strip()][-60:]
+        except ValueError as exc:
+            raise ApiError(422, "validation_error", "read must be comma-separated ids", [{"field": "read", "message": "ids"}]) from exc
+        excluded, muted = _prefs(exclude_source, mute)
+        rows = await repo.for_you(session, ids, exclude_source_ids=excluded, mute=muted, limit=limit)
+        stories = await repo.story_info(session, [a.story_id for a, _ in rows if a.story_id])
+        response.headers["Cache-Control"] = "private, max-age=120"
         return Envelope(data=[_article_out(a, s, stories=stories) for a, s in rows], meta=ListMeta(count=len(rows)))
 
     @app.get("/api/v1/stories/{story_id}", response_model=Envelope[list[ArticleOut]])
